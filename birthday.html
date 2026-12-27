@@ -1,0 +1,871 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>蓝色丝带、烟花与金白粒子</title>
+<style>
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #030108;
+}
+
+canvas {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+}
+
+#textCanvas {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 5;
+  opacity: 0;
+}
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<canvas id="textCanvas"></canvas>
+
+<script>
+const canvas = document.querySelector('#canvas');
+const gl = canvas.getContext('webgl');
+
+const textCanvas = document.querySelector('#textCanvas');
+const textCtx = textCanvas.getContext('2d');
+
+if (!gl) {
+  alert('当前浏览器不支持 WebGL');
+}
+
+const vertexShaderSource = `
+  attribute vec2 a_position;
+  attribute float a_size;
+  attribute float a_alpha;
+  attribute float a_t;
+  attribute float a_side;
+  attribute vec2 a_velocity;
+  attribute float a_life;
+  attribute float a_kind;
+  attribute vec2 a_target;
+
+  uniform float u_aspect;
+  uniform float u_dpr;
+  uniform float u_time;
+
+  uniform float u_ribbonProgress;
+  uniform float u_fireProgress;
+  uniform float u_goldProgress;
+
+  uniform float u_ribbonActive;
+  uniform float u_fireActive;
+  uniform float u_goldActive;
+
+  varying float v_alpha;
+  varying float v_side;
+  varying float v_depth;
+  varying float v_kind;
+
+  void main() {
+    vec3 p = vec3(a_position, 0.0);
+
+    p.y += sin(p.x * 8.0 + u_time * 1.8) * 0.022;
+    p.y += a_side * sin(a_t * 14.0 + u_time * 2.2) * 0.008;
+
+    p *= 0.5;
+
+    vec3 rotated = p;
+
+    // ---------------- 丝带 ----------------
+    if (a_kind < 0.5 && u_ribbonActive > 0.5) {
+      float enter = smoothstep(0.0, 0.4, u_ribbonProgress);
+      float moveX = mix(-0.72, -0.2, enter);
+
+      float startY = -0.2;
+
+      float rotate = smoothstep(0.35, 0.5, u_ribbonProgress);
+      float angle = rotate * 0.7;
+
+      float cosA = cos(angle);
+      float sinA = sin(angle);
+
+      rotated = vec3(
+        p.x * cosA + p.z * sinA,
+        p.y,
+        -p.x * sinA + p.z * cosA
+      );
+
+      float fall = smoothstep(0.62, 0.82, u_ribbonProgress);
+      float drop = fall * fall * (3.0 - 2.0 * fall);
+
+      float floatWave =
+        sin(u_time * 2.4 + u_ribbonProgress * 6.0) * 0.055;
+
+      float floatAmount =
+        1.0 - smoothstep(0.70, 0.86, u_ribbonProgress);
+
+      rotated.y += startY - drop * 0.32 + floatWave * floatAmount;
+      rotated.z += drop * 0.18;
+      rotated.x += moveX + drop * 0.08;
+    }
+
+    // ---------------- 烟花 ----------------
+    if (a_kind > 0.5 && a_kind < 1.5 && u_fireActive > 0.5) {
+      float age = u_fireProgress / a_life;
+
+      vec2 firePos = vec2(0.0, -0.25);
+
+      vec2 velocity = a_velocity * (1.0 - age * 0.45);
+      vec2 gravity = vec2(0.0, -0.16) * age * age;
+
+      vec2 drift = vec2(
+        sin(u_time * 8.0 + a_t * 20.0),
+        cos(u_time * 7.0 + a_t * 18.0)
+      ) * 0.006 * age;
+
+      rotated.xy = firePos + velocity * u_fireProgress + gravity + drift;
+      rotated.z = 0.0;
+    }
+
+    // ---------------- 金白粒子与沙尘 ----------------
+    if (a_kind > 1.5 && a_kind < 2.5 && u_goldActive > 0.5) {
+      float move = clamp(u_goldProgress / 0.80, 0.0, 1.0);
+
+      float breathe =
+        sin(u_time * 3.0 + a_t * 12.0) * 0.006;
+
+      float seed = a_t * 100.0;
+
+      float sandLife = fract(
+        u_goldProgress * 2.2 + seed * 0.17
+      );
+
+      float isSand = step(0.55, a_t);
+
+      vec2 target = a_target + vec2(
+        move * 0.62,
+        breathe
+      );
+
+      vec2 sandOffset = vec2(
+        -sandLife * 0.22,
+        sin(seed + sandLife * 8.0) * 0.045 + sandLife * 0.12
+      );
+
+      sandOffset.y +=
+        sin(u_time * 5.0 + seed) * 0.018 * sandLife;
+
+      sandOffset += vec2(
+        sin(seed * 3.1),
+        cos(seed * 2.7)
+      ) * 0.025 * sandLife;
+
+      rotated.xy = mix(
+        target,
+        target + sandOffset,
+        isSand
+      );
+
+      rotated.z = 0.0;
+    }
+
+    float cameraZ = 1.6;
+    float perspective = cameraZ / (cameraZ - rotated.z);
+
+    vec2 c = rotated.xy * perspective;
+    c.x /= u_aspect;
+
+    vec2 clip = c * 2.0;
+    clip.y *= -1.0;
+
+    gl_Position = vec4(clip, 0.0, 1.0);
+
+    float size = a_size * u_dpr * perspective;
+
+    if (a_kind > 0.5 && a_kind < 1.5) {
+      float age = u_fireProgress / a_life;
+      size *= 1.0 - age * 0.45;
+    }
+
+    if (a_kind > 1.5 && a_kind < 2.5) {
+      float isSand = step(0.55, a_t);
+
+      size *= mix(
+        1.0 + sin(u_time * 4.0 + a_t * 10.0) * 0.15,
+        0.55,
+        isSand
+      );
+    }
+
+    gl_PointSize = size;
+
+    v_alpha = 0.0;
+
+    if (a_kind < 0.5 && u_ribbonActive > 0.5) {
+      float ribbonFade =
+        1.0 - smoothstep(0.76, 0.88, u_ribbonProgress);
+
+      v_alpha = a_alpha * ribbonFade;
+    }
+
+    if (a_kind > 0.5 && a_kind < 1.5 && u_fireActive > 0.5) {
+      float age = u_fireProgress / a_life;
+
+      float fadeIn = smoothstep(0.0, 0.08, age);
+      float fadeOut = 1.0 - smoothstep(0.35, 1.0, age);
+
+      v_alpha = a_alpha * fadeIn * fadeOut;
+    }
+
+    if (a_kind > 1.5 && a_kind < 2.5 && u_goldActive > 0.5) {
+      float appear = smoothstep(0.0, 0.10, u_goldProgress);
+      float fadeOut = 1.0 - smoothstep(0.85, 1.0, u_goldProgress);
+
+      float twinkle =
+        0.75 + 0.25 * sin(u_time * 6.0 + a_t * 30.0);
+
+      float isSand = step(0.55, a_t);
+
+      float sandLife = fract(
+        u_goldProgress * 2.2 + a_t * 100.0 * 0.17
+      );
+
+      float sandFade =
+        smoothstep(0.0, 0.15, sandLife) *
+        (1.0 - smoothstep(0.55, 1.0, sandLife));
+
+      v_alpha =
+        a_alpha *
+        appear *
+        fadeOut *
+        twinkle *
+        mix(1.0, sandFade, isSand);
+    }
+
+    v_side = a_side;
+    v_depth = rotated.z;
+    v_kind = a_kind;
+  }
+`;
+
+const fragmentShaderSource = `
+  precision mediump float;
+
+  uniform vec3 u_ribbonColor;
+  uniform vec3 u_fireColor;
+  uniform vec3 u_goldColor;
+
+  varying float v_alpha;
+  varying float v_side;
+  varying float v_depth;
+  varying float v_kind;
+
+  void main() {
+    vec2 uv = gl_PointCoord - 0.5;
+    float d = length(uv);
+
+    if (d > 0.5) discard;
+
+    float center = 1.0 - abs(v_side);
+
+    vec3 color;
+
+    if (v_kind > 0.5 && v_kind < 1.5) {
+      color = u_fireColor + center * 0.35;
+    } else if (v_kind > 1.5 && v_kind < 2.5) {
+      color = u_goldColor + center * 0.45;
+    } else {
+      color = u_ribbonColor + center * 0.12;
+    }
+
+    color *= 1.0 - clamp(v_depth * 0.22, 0.0, 0.3);
+
+    float alpha = smoothstep(0.5, 0.15, d) * v_alpha;
+    gl_FragColor = vec4(color, alpha);
+  }
+`;
+
+function createShader(type, source) {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    console.error(gl.getShaderInfoLog(shader));
+    return null;
+  }
+
+  return shader;
+}
+
+function createProgram(vs, fs) {
+  const program = gl.createProgram();
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    console.error(gl.getProgramInfoLog(program));
+    return null;
+  }
+
+  return program;
+}
+
+const program = createProgram(
+  createShader(gl.VERTEX_SHADER, vertexShaderSource),
+  createShader(gl.FRAGMENT_SHADER, fragmentShaderSource)
+);
+
+const points = [];
+
+/* ---------------- 蓝色丝带 ---------------- */
+
+const RIBBON_COUNT = 7000;
+const START_X = 0.18;
+const LENGTH = 0.42;
+
+function ribbonCenter(t) {
+  const x = START_X + t * LENGTH;
+  const y =
+    0.50 +
+    Math.sin(t * Math.PI * 2.0) * 0.055 +
+    Math.sin(t * Math.PI * 4.5) * 0.02;
+
+  return [x, y];
+}
+
+function ribbonWidth(t) {
+  return 0.018 + Math.sin(t * Math.PI) * 0.032;
+}
+
+for (let i = 0; i < RIBBON_COUNT; i++) {
+  const t = Math.random();
+  const [cx, cy] = ribbonCenter(t);
+
+  const side = Math.random() * 2 - 1;
+  const width = ribbonWidth(t);
+
+  const t1 = Math.max(0, t - 0.001);
+  const t2 = Math.min(1, t + 0.001);
+  const [x1, y1] = ribbonCenter(t1);
+  const [x2, y2] = ribbonCenter(t2);
+
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy) || 1;
+
+  const nx = -dy / len;
+  const ny = dx / len;
+
+  const x = cx + nx * side * width;
+  const y = cy + ny * side * width;
+
+  points.push({
+    x,
+    y,
+    size: 1.2 + Math.random() * 2.0,
+    alpha: 0.35 + Math.random() * 0.5,
+    t,
+    side,
+    vx: 0,
+    vy: 0,
+    life: 1,
+    kind: 0,
+    tx: 0,
+    ty: 0
+  });
+}
+
+/* ---------------- 粉色烟花 ---------------- */
+
+const FIRE_COUNT = 1800;
+
+for (let i = 0; i < FIRE_COUNT; i++) {
+  const angle = Math.random() * Math.PI * 2;
+  const speed = 0.22 + Math.random() * 0.38;
+
+  points.push({
+    x: 0,
+    y: 0,
+    size: 1.8 + Math.random() * 3.2,
+    alpha: 0.65 + Math.random() * 0.35,
+    t: Math.random(),
+    side: 0,
+    vx: Math.cos(angle) * speed,
+    vy: Math.sin(angle) * speed,
+    life: 1.1 + Math.random() * 0.7,
+    kind: 1,
+    tx: 0,
+    ty: 0
+  });
+}
+
+/* ---------------- 金白粒子与沙尘 ---------------- */
+
+const GOLD_COUNT = 2600;
+
+const GOLD_CENTER_X = -0.35;
+const GOLD_CENTER_Y = -0.42;
+const GOLD_RADIUS = 0.065;
+
+const goldParticles = [];
+
+for (let i = 0; i < GOLD_COUNT; i++) {
+  const targetAngle = Math.random() * Math.PI * 2;
+  const targetRadius = Math.sqrt(Math.random()) * GOLD_RADIUS;
+
+  const p = {
+    x: 0,
+    y: 0,
+    size: 1.4 + Math.random() * 2.6,
+    alpha: 0.7 + Math.random() * 0.3,
+    t: Math.random(),
+    side: 0,
+    vx: 0,
+    vy: 0,
+    life: 1.0,
+    kind: 2,
+    tx: GOLD_CENTER_X + Math.cos(targetAngle) * targetRadius,
+    ty: GOLD_CENTER_Y + Math.sin(targetAngle) * targetRadius
+  };
+
+  points.push(p);
+  goldParticles.push(p);
+}
+
+/* ---------------- 上传数据 ---------------- */
+
+const data = new Float32Array(points.length * 12);
+
+points.forEach((p, i) => {
+  data[i * 12 + 0] = p.x;
+  data[i * 12 + 1] = p.y;
+  data[i * 12 + 2] = p.size;
+  data[i * 12 + 3] = p.alpha;
+  data[i * 12 + 4] = p.t;
+  data[i * 12 + 5] = p.side;
+  data[i * 12 + 6] = p.vx;
+  data[i * 12 + 7] = p.vy;
+  data[i * 12 + 8] = p.life;
+  data[i * 12 + 9] = p.kind;
+  data[i * 12 + 10] = p.tx;
+  data[i * 12 + 11] = p.ty;
+});
+
+const buffer = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+
+const positionLocation = gl.getAttribLocation(program, 'a_position');
+const sizeLocation = gl.getAttribLocation(program, 'a_size');
+const alphaLocation = gl.getAttribLocation(program, 'a_alpha');
+const tLocation = gl.getAttribLocation(program, 'a_t');
+const sideLocation = gl.getAttribLocation(program, 'a_side');
+const velocityLocation = gl.getAttribLocation(program, 'a_velocity');
+const lifeLocation = gl.getAttribLocation(program, 'a_life');
+const kindLocation = gl.getAttribLocation(program, 'a_kind');
+const targetLocation = gl.getAttribLocation(program, 'a_target');
+
+const aspectLocation = gl.getUniformLocation(program, 'u_aspect');
+const dprLocation = gl.getUniformLocation(program, 'u_dpr');
+const timeLocation = gl.getUniformLocation(program, 'u_time');
+
+const ribbonProgressLocation =
+  gl.getUniformLocation(program, 'u_ribbonProgress');
+const fireProgressLocation =
+  gl.getUniformLocation(program, 'u_fireProgress');
+const goldProgressLocation =
+  gl.getUniformLocation(program, 'u_goldProgress');
+
+const ribbonActiveLocation =
+  gl.getUniformLocation(program, 'u_ribbonActive');
+const fireActiveLocation =
+  gl.getUniformLocation(program, 'u_fireActive');
+const goldActiveLocation =
+  gl.getUniformLocation(program, 'u_goldActive');
+
+const ribbonColorLocation =
+  gl.getUniformLocation(program, 'u_ribbonColor');
+const fireColorLocation =
+  gl.getUniformLocation(program, 'u_fireColor');
+const goldColorLocation =
+  gl.getUniformLocation(program, 'u_goldColor');
+
+gl.useProgram(program);
+
+const STRIDE = 48;
+
+gl.enableVertexAttribArray(positionLocation);
+gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, STRIDE, 0);
+
+gl.enableVertexAttribArray(sizeLocation);
+gl.vertexAttribPointer(sizeLocation, 1, gl.FLOAT, false, STRIDE, 8);
+
+gl.enableVertexAttribArray(alphaLocation);
+gl.vertexAttribPointer(alphaLocation, 1, gl.FLOAT, false, STRIDE, 12);
+
+gl.enableVertexAttribArray(tLocation);
+gl.vertexAttribPointer(tLocation, 1, gl.FLOAT, false, STRIDE, 16);
+
+gl.enableVertexAttribArray(sideLocation);
+gl.vertexAttribPointer(sideLocation, 1, gl.FLOAT, false, STRIDE, 20);
+
+gl.enableVertexAttribArray(velocityLocation);
+gl.vertexAttribPointer(velocityLocation, 2, gl.FLOAT, false, STRIDE, 24);
+
+gl.enableVertexAttribArray(lifeLocation);
+gl.vertexAttribPointer(lifeLocation, 1, gl.FLOAT, false, STRIDE, 32);
+
+gl.enableVertexAttribArray(kindLocation);
+gl.vertexAttribPointer(kindLocation, 1, gl.FLOAT, false, STRIDE, 36);
+
+gl.enableVertexAttribArray(targetLocation);
+gl.vertexAttribPointer(targetLocation, 2, gl.FLOAT, false, STRIDE, 40);
+
+gl.enable(gl.BLEND);
+gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+
+/* ---------------- 阶段状态机 ---------------- */
+
+const STAGE = {
+  RIBBON: 'ribbon',
+  FIREWORK: 'firework',
+  GOLD: 'gold',
+  DONE: 'done'
+};
+
+const STAGE_DURATION = {
+  [STAGE.RIBBON]: 1.0,
+  [STAGE.FIREWORK]: 1.5,
+  [STAGE.GOLD]: 5.5
+};
+
+let currentStage = STAGE.RIBBON;
+let stageTime = 0;
+
+let ribbonProgress = 0;
+let fireProgress = 0;
+let goldProgress = 0;
+
+function updateStage(delta) {
+  if (currentStage === STAGE.DONE) {
+    return;
+  }
+
+  stageTime += delta;
+
+  const duration = STAGE_DURATION[currentStage];
+  const progress = Math.min(stageTime / duration, 1);
+
+  if (currentStage === STAGE.RIBBON) {
+    ribbonProgress = progress;
+  }
+
+  if (currentStage === STAGE.FIREWORK) {
+    fireProgress = progress;
+  }
+
+  if (currentStage === STAGE.GOLD) {
+    goldProgress = progress;
+  }
+
+  if (stageTime >= duration) {
+    stageTime = 0;
+
+    if (currentStage === STAGE.RIBBON) {
+      currentStage = STAGE.FIREWORK;
+      fireProgress = 0;
+    } else if (currentStage === STAGE.FIREWORK) {
+      currentStage = STAGE.GOLD;
+      goldProgress = 0;
+    } else if (currentStage === STAGE.GOLD) {
+      currentStage = STAGE.DONE;
+    }
+  }
+}
+
+/* ---------------- 文字 ---------------- */
+
+const TEXT = 'Happy Birthday';
+
+const TEXT_CENTER_X = 0.0;
+const TEXT_CENTER_Y = 0.28;
+const TEXT_WIDTH = 0.48;
+const TEXT_HEIGHT = 0.11;
+
+const SCAN_SOFTNESS = 0.015;
+
+const TEXT_SCAN_MIN = -TEXT_WIDTH / 2 - 0.02;
+const TEXT_SCAN_MAX = TEXT_WIDTH / 2 + 0.02;
+
+let textReveal = 0;
+
+const DEBUG_SHOW_FULL_TEXT = false;
+
+let textVisible = false;
+
+const textBuffer = document.createElement('canvas');
+const textBufferCtx = textBuffer.getContext('2d', {
+  willReadFrequently: true
+});
+
+let textImageData = null;
+let textPixelWidth = 0;
+let textPixelHeight = 0;
+
+function smoothstep(edge0, edge1, x) {
+  const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+function renderTextBuffer() {
+  const dpr = window.devicePixelRatio || 1;
+
+  textPixelWidth = Math.max(
+    1,
+    Math.floor(TEXT_WIDTH * window.innerWidth * dpr)
+  );
+
+  textPixelHeight = Math.max(
+    1,
+    Math.floor(TEXT_HEIGHT * window.innerHeight * dpr)
+  );
+
+  textBuffer.width = textPixelWidth;
+  textBuffer.height = textPixelHeight;
+
+  textBufferCtx.clearRect(
+    0,
+    0,
+    textPixelWidth,
+    textPixelHeight
+  );
+
+  const fontSize = Math.min(
+    textPixelWidth * 0.095,
+    textPixelHeight * 0.62
+  );
+
+  textBufferCtx.font = `700 ${fontSize}px Georgia, serif`;
+  textBufferCtx.textAlign = 'center';
+  textBufferCtx.textBaseline = 'middle';
+
+  textBufferCtx.shadowColor = 'rgba(255, 220, 130, 0.95)';
+  textBufferCtx.shadowBlur = fontSize * 0.55;
+
+  const gradient = textBufferCtx.createLinearGradient(
+    0,
+    textPixelHeight * 0.2,
+    0,
+    textPixelHeight * 0.8
+  );
+
+  gradient.addColorStop(0, '#fffdf0');
+  gradient.addColorStop(0.45, '#ffe9a8');
+  gradient.addColorStop(1, '#ffc85c');
+
+  textBufferCtx.fillStyle = gradient;
+  textBufferCtx.fillText(
+    TEXT,
+    textPixelWidth / 2,
+    textPixelHeight / 2
+  );
+
+  textBufferCtx.shadowBlur = fontSize * 0.25;
+  textBufferCtx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+  textBufferCtx.fillText(
+    TEXT,
+    textPixelWidth / 2,
+    textPixelHeight / 2
+  );
+
+  textImageData = textBufferCtx.getImageData(
+    0,
+    0,
+    textPixelWidth,
+    textPixelHeight
+  );
+}
+
+function drawText(revealProgress) {
+  const dpr = window.devicePixelRatio || 1;
+  const width = Math.floor(window.innerWidth * dpr);
+  const height = Math.floor(window.innerHeight * dpr);
+
+  if (textCanvas.width !== width || textCanvas.height !== height) {
+    textCanvas.width = width;
+    textCanvas.height = height;
+    renderTextBuffer();
+  }
+
+  textCtx.clearRect(0, 0, width, height);
+
+  if (!textVisible || !textImageData) {
+    return;
+  }
+
+  const textScreenWidth = TEXT_WIDTH * width;
+  const textScreenHeight = TEXT_HEIGHT * height;
+
+  const textLeft =
+    width * 0.5 +
+    TEXT_CENTER_X * width * 0.5 -
+    textScreenWidth / 2;
+
+  const textTop =
+    height * 0.5 -
+    TEXT_CENTER_Y * height * 0.5 -
+    textScreenHeight / 2;
+
+  if (DEBUG_SHOW_FULL_TEXT) {
+    textCtx.drawImage(
+      textBuffer,
+      textLeft,
+      textTop,
+      textScreenWidth,
+      textScreenHeight
+    );
+    return;
+  }
+
+  const scanX =
+    TEXT_SCAN_MIN +
+    revealProgress * (TEXT_SCAN_MAX - TEXT_SCAN_MIN);
+
+  const image = new ImageData(
+    new Uint8ClampedArray(textImageData.data),
+    textPixelWidth,
+    textPixelHeight
+  );
+
+  const data = image.data;
+
+  for (let px = 0; px < textPixelWidth; px++) {
+    const normalizedX = px / textPixelWidth;
+    const localX = (normalizedX - 0.5) * TEXT_WIDTH;
+    const worldX = TEXT_CENTER_X + localX;
+
+    const reveal = smoothstep(
+      scanX - SCAN_SOFTNESS,
+      scanX + SCAN_SOFTNESS,
+      worldX
+    );
+
+    const alphaMultiplier = 1.0 - reveal;
+
+    if (alphaMultiplier <= 0.001) {
+      for (let py = 0; py < textPixelHeight; py++) {
+        const index = (py * textPixelWidth + px) * 4;
+        data[index + 3] = 0;
+      }
+    } else if (alphaMultiplier < 0.999) {
+      for (let py = 0; py < textPixelHeight; py++) {
+        const index = (py * textPixelWidth + px) * 4;
+        data[index + 3] = Math.floor(
+          data[index + 3] * alphaMultiplier
+        );
+      }
+    }
+  }
+
+  const tempCanvas = document.createElement('canvas');
+  tempCanvas.width = textPixelWidth;
+  tempCanvas.height = textPixelHeight;
+
+  const tempCtx = tempCanvas.getContext('2d');
+  tempCtx.putImageData(image, 0, 0);
+
+  textCtx.drawImage(
+    tempCanvas,
+    textLeft,
+    textTop,
+    textScreenWidth,
+    textScreenHeight
+  );
+}
+
+/* ---------------- 渲染循环 ---------------- */
+
+let lastFrameTime = performance.now();
+
+function draw(now) {
+  const delta = Math.min((now - lastFrameTime) / 1000, 0.05);
+  lastFrameTime = now;
+
+  updateStage(delta);
+
+  const dpr = window.devicePixelRatio || 1;
+  const width = Math.floor(window.innerWidth * dpr);
+  const height = Math.floor(window.innerHeight * dpr);
+
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+
+  gl.viewport(0, 0, canvas.width, canvas.height);
+
+  gl.uniform1f(dprLocation, dpr);
+  gl.uniform1f(aspectLocation, canvas.width / canvas.height);
+  gl.uniform1f(timeLocation, now * 0.001);
+
+  gl.uniform1f(ribbonProgressLocation, ribbonProgress);
+  gl.uniform1f(fireProgressLocation, fireProgress);
+  gl.uniform1f(goldProgressLocation, goldProgress);
+
+  gl.uniform1f(
+    ribbonActiveLocation,
+    currentStage === STAGE.RIBBON ? 1.0 : 0.0
+  );
+
+  gl.uniform1f(
+    fireActiveLocation,
+    currentStage === STAGE.FIREWORK ? 1.0 : 0.0
+  );
+
+  gl.uniform1f(
+    goldActiveLocation,
+    currentStage === STAGE.GOLD ? 1.0 : 0.0
+  );
+
+  gl.uniform3f(ribbonColorLocation, 0.18, 0.52, 1.0);
+  gl.uniform3f(fireColorLocation, 1.0, 0.35, 0.72);
+  gl.uniform3f(goldColorLocation, 1.0, 0.88, 0.58);
+
+  gl.clearColor(0.03, 0.01, 0.08, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+
+  gl.drawArrays(gl.POINTS, 0, points.length);
+
+  textVisible = currentStage === STAGE.GOLD;
+
+  if (textVisible) {
+    // 金粒：匀速推进，0.80 进度走完
+    const move = Math.min(1, goldProgress / 0.80);
+
+    // 文字：比金粒慢——延迟 0.10 进度再开始，且用 0.90 进度走完
+    const textT = Math.min(1, Math.max(0, (goldProgress - 0.10) / 0.90));
+    textReveal = textT * textT * (3 - 2 * textT);
+  } else {
+    textReveal = 0;
+  }
+
+  textCanvas.style.opacity = textVisible ? '1' : '0';
+  drawText(textReveal);
+
+  requestAnimationFrame(draw);
+}
+
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
